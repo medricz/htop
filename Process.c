@@ -1326,13 +1326,15 @@ void Process_done(Process* this) {
  * happens on what is displayed - whether comm, full path, basename, etc.. So
  * this follows Process_writeField(COMM) and Process_writeCommand */
 const char* Process_getCommand(const Process* this) {
-   const Settings* settings = this->super.host->settings;
+   return this->mergedCommand.str ? this->mergedCommand.str : this->cmdline;
+}
 
-   if ((Process_isUserlandThread(this) && settings->showThreadNames) || !this->mergedCommand.str) {
+/* Named threads are the exception: they are sorted by the command line, not by the shown name */
+static const char* Process_getCommandForSort(const Process* this) {
+   if (Process_isUserlandThread(this) && this->super.host->settings->showThreadNames)
       return this->cmdline;
-   }
 
-   return this->mergedCommand.str;
+   return Process_getCommand(this);
 }
 
 static const char* Process_getSortKey(const Process* this) {
@@ -1371,6 +1373,21 @@ bool Process_rowIsVisible(const Row* super, const Table* table) {
    return Process_isVisible(this, table->host->settings);
 }
 
+static bool Process_matchesIncFilter(const Process* this, const char* incFilter) {
+   const char* command = Process_getCommand(this);
+
+   if (!Process_isUserlandThread(this) || !this->super.host->settings->showThreadNames || !this->cmdline)
+      return String_contains_i(command, incFilter, true);
+
+   /* The name of a thread can be all that is shown, but it still belongs to its program.
+    * No filter term contains a '|', so none can match across both strings. */
+   char* str = NULL;
+   xAsprintf(&str, "%s|%s", command, this->cmdline);
+   bool matches = String_contains_i(str, incFilter, true);
+   free(str);
+   return matches;
+}
+
 /* Test whether display must filter out this process (various mechanisms) */
 static bool Process_matchesFilter(const Process* this, const Table* table) {
    const Machine* host = table->host;
@@ -1378,7 +1395,7 @@ static bool Process_matchesFilter(const Process* this, const Table* table) {
       return true;
 
    const char* incFilter = table->incFilter;
-   if (incFilter && !String_contains_i(Process_getCommand(this), incFilter, true))
+   if (incFilter && !Process_matchesIncFilter(this, incFilter))
       return true;
 
    const ProcessTable* pt = (const ProcessTable*) host->activeTable;
@@ -1471,7 +1488,7 @@ int Process_compareByKey_Base(const Process* p1, const Process* p2, ProcessField
    case PERCENT_MEM:
       return SPACESHIP_NUMBER(p1->m_resident, p2->m_resident);
    case COMM:
-      return SPACESHIP_NULLSTR(Process_getCommand(p1), Process_getCommand(p2));
+      return SPACESHIP_NULLSTR(Process_getCommandForSort(p1), Process_getCommandForSort(p2));
    case PROC_COMM: {
       const char* comm1 = p1->procComm ? p1->procComm : (Process_isKernelThread(p1) ? kthreadID : "");
       const char* comm2 = p2->procComm ? p2->procComm : (Process_isKernelThread(p2) ? kthreadID : "");
